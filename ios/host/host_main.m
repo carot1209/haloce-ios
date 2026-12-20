@@ -27,6 +27,7 @@ which the player can send along with a problem.
 #include <arpa/inet.h>
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -181,6 +182,9 @@ void host_wait_foreground(void)
 
 static char data_root[1024];
 static char save_root[1100];
+static char bundle_resource_root[1024];
+static char bundle_path_root[1024];
+static char bundle_exec_root[1024];
 
 void host_android_path(int which, char *buffer, unsigned int size)
 {
@@ -223,13 +227,59 @@ static void safe_insets_update(void)
 	}
 }
 
-static int directory_has_maps(const char *root)
+static int find_maps_dir(const char *root, char *maps_dir, size_t maps_dir_size)
 {
 	char path[1200];
 	struct stat information;
+	DIR *directory;
+	struct dirent *entry;
 
+	if (!root || !root[0])
+		return 0;
 	snprintf(path, sizeof(path), "%s/maps/ui.map", root);
-	return stat(path, &information) == 0;
+	if (stat(path, &information) == 0)
+	{
+		if (maps_dir && maps_dir_size)
+			snprintf(maps_dir, maps_dir_size, "%s/maps", root);
+		return 1;
+	}
+	directory = opendir(root);
+	if (!directory)
+		return 0;
+	while ((entry = readdir(directory)) != NULL)
+	{
+		if (strcasecmp(entry->d_name, "maps") == 0)
+		{
+			char candidate_dir[1200];
+			DIR *sub;
+			struct dirent *sub_entry;
+
+			snprintf(candidate_dir, sizeof(candidate_dir), "%s/%s", root, entry->d_name);
+			sub = opendir(candidate_dir);
+			if (sub)
+			{
+				while ((sub_entry = readdir(sub)) != NULL)
+				{
+					if (strcasecmp(sub_entry->d_name, "ui.map") == 0)
+					{
+						closedir(sub);
+						closedir(directory);
+						if (maps_dir && maps_dir_size)
+							snprintf(maps_dir, maps_dir_size, "%s", candidate_dir);
+						return 1;
+					}
+				}
+				closedir(sub);
+			}
+		}
+	}
+	closedir(directory);
+	return 0;
+}
+
+static int directory_has_maps(const char *root)
+{
+	return find_maps_dir(root, NULL, 0);
 }
 
 /* a disc image in Documents: the first .iso or .xiso */
@@ -458,85 +508,106 @@ static void lan_targets(struct environment *environment)
 /* the start, on a thread of its own: the maps, then the game */
 static void *start_thread(void *unused)
 {
-	struct environment environment = { { 0 }, 0 };
-	char text[64], zone[64], path[1300];
-
-	(void)unused;
-	if (!directory_has_maps(data_root))
+	@autoreleasepool
 	{
-		char image[1200], error[512], bundled_maps[1200];
-		NSString *resource_path = NSBundle.mainBundle.resourcePath;
-		const char *bundle_root = resource_path ? resource_path.fileSystemRepresentation : NULL;
+		struct environment environment = { { 0 }, 0 };
+		char text[64], zone[64], path[1300];
+		const char *bundle_candidates[] = { bundle_exec_root, bundle_resource_root, bundle_path_root };
 
-		if (find_disc_image(data_root, image, sizeof(image)))
+		(void)unused;
+		host_logf(HOST_LOG_INFO, "roots: data=%s exec=%s res=%s bundle=%s",
+			data_root, bundle_exec_root, bundle_resource_root, bundle_path_root);
+		if (!directory_has_maps(data_root))
 		{
-			host_logf(HOST_LOG_INFO, "copying maps/ out of %s", image);
-			extraction_progress(NULL, 0, 1);
-			if (!host_xiso_extract_maps(image, data_root, extraction_progress, NULL, error, sizeof(error)))
-				host_fatal("%s", error);
-			host_logf(HOST_LOG_INFO, "maps copied; the disc image can be deleted now");
+			char image[1200], error[512], bundled_maps[1200];
+			int found = 0;
+			size_t i;
+
+			if (find_disc_image(data_root, image, sizeof(image)))
+			{
+				host_logf(HOST_LOG_INFO, "copying maps/ out of %s", image);
+				extraction_progress(NULL, 0, 1);
+				if (!host_xiso_extract_maps(image, data_root, extraction_progress, NULL, error, sizeof(error)))
+					host_fatal("%s", error);
+				host_logf(HOST_LOG_INFO, "maps copied; the disc image can be deleted now");
+				found = 1;
+			}
+			for (i = 0; !found && i < sizeof(bundle_candidates) / sizeof(bundle_candidates[0]); i++)
+			{
+				if (find_maps_dir(bundle_candidates[i], bundled_maps, sizeof(bundled_maps)))
+				{
+					host_set_bundled_maps(data_root, bundled_maps);
+					host_logf(HOST_LOG_INFO, "using bundled maps from %s", bundled_maps);
+					found = 1;
+				}
+			}
+			for (i = 0; !found && i < sizeof(bundle_candidates) / sizeof(bundle_candidates[0]); i++)
+			{
+				if (bundle_candidates[i][0] && find_disc_image(bundle_candidates[i], image, sizeof(image)))
+				{
+					host_logf(HOST_LOG_INFO, "copying maps/ out of bundled %s", image);
+					extraction_progress(NULL, 0, 1);
+					if (!host_xiso_extract_maps(image, data_root, extraction_progress, NULL, error, sizeof(error)))
+						host_fatal("%s", error);
+					host_logf(HOST_LOG_INFO, "maps copied from bundled disc image");
+					found = 1;
+				}
+			}
+			if (!found)
+			{
+				host_fatal("Chưa có dữ liệu game.\n\nHãy chép file đĩa Xbox (.iso) của Halo: Combat Evolved vào thư mục "
+					"của app (app Tệp > Trên iPhone > Halo CE), rồi mở lại app.\n\n"
+					"Copy your own Xbox disc image (.iso) of Halo: Combat Evolved into the app's folder "
+					"(Files > On My iPhone > Halo CE) and open the app again.\n\n"
+					"[debug] exec=%s | res=%s", bundle_exec_root, bundle_resource_root);
+			}
 		}
-		else if (bundle_root && directory_has_maps(bundle_root))
+		if (status_window)
+			status_hide();
+
+		environment_set(&environment, "HOME", save_root);
+		environment_set(&environment, "HALO_DATA_ROOT", data_root);
+		environment_set(&environment, "HALO_SAVE_ROOT", save_root);
+		if (display_width_480)
 		{
-			snprintf(bundled_maps, sizeof(bundled_maps), "%s/maps", bundle_root);
-			host_set_bundled_maps(data_root, bundled_maps);
-			host_logf(HOST_LOG_INFO, "using bundled maps from %s", bundled_maps);
+			snprintf(text, sizeof(text), "%d", display_width_480);
+			environment_set(&environment, "HALO_DISPLAY_WIDTH", text);
+			snprintf(text, sizeof(text), "%d", display_refresh);
+			environment_set(&environment, "HALO_DISPLAY_REFRESH", text);
 		}
-		else if (bundle_root && find_disc_image(bundle_root, image, sizeof(image)))
+		if (display_density > 0.0f)
 		{
-			host_logf(HOST_LOG_INFO, "copying maps/ out of bundled %s", image);
-			extraction_progress(NULL, 0, 1);
-			if (!host_xiso_extract_maps(image, data_root, extraction_progress, NULL, error, sizeof(error)))
-				host_fatal("%s", error);
-			host_logf(HOST_LOG_INFO, "maps copied from bundled disc image");
+			snprintf(text, sizeof(text), "%g", display_density);
+			environment_set(&environment, "HALO_DISPLAY_DENSITY", text);
 		}
-		else
+		time_zone(zone, sizeof(zone));
+		environment_set(&environment, "TZ", zone);
+		lan_targets(&environment);
+
+		/* internet play's brokers list, from the app bundle, beside config.toml */
 		{
-			host_fatal("Chưa có dữ liệu game.\n\nHãy chép file đĩa Xbox (.iso) của Halo: Combat Evolved vào thư mục "
-				"của app (app Tệp > Trên iPhone > Halo CE), rồi mở lại app.\n\n"
-				"Copy your own Xbox disc image (.iso) of Halo: Combat Evolved into the app's folder "
-				"(Files > On My iPhone > Halo CE) and open the app again.");
+			NSString *bundled = [NSBundle.mainBundle pathForResource:@"brokers" ofType:@"txt"];
+
+			if (!bundled && bundle_exec_root[0])
+			{
+				snprintf(path, sizeof(path), "%s/brokers.txt", bundle_exec_root);
+				if (access(path, R_OK) == 0)
+					bundled = [NSString stringWithUTF8String:path];
+			}
+			snprintf(path, sizeof(path), "%s/brokers.txt", data_root);
+			if (bundled)
+			{
+				NSData *data = [NSData dataWithContentsOfFile:bundled];
+
+				[data writeToFile:[NSString stringWithUTF8String:path] atomically:YES];
+			}
 		}
+
+		host_memory_watch_initialize();
+		host_logf(HOST_LOG_INFO, "data %s, saves %s, rendering %dx480 at %d Hz", data_root, save_root,
+			display_width_480, display_refresh);
+		host_start_guest_main(make_boot(&environment));
 	}
-	if (status_window)
-		status_hide();
-
-	environment_set(&environment, "HOME", save_root);
-	environment_set(&environment, "HALO_DATA_ROOT", data_root);
-	environment_set(&environment, "HALO_SAVE_ROOT", save_root);
-	if (display_width_480)
-	{
-		snprintf(text, sizeof(text), "%d", display_width_480);
-		environment_set(&environment, "HALO_DISPLAY_WIDTH", text);
-		snprintf(text, sizeof(text), "%d", display_refresh);
-		environment_set(&environment, "HALO_DISPLAY_REFRESH", text);
-	}
-	if (display_density > 0.0f)
-	{
-		snprintf(text, sizeof(text), "%g", display_density);
-		environment_set(&environment, "HALO_DISPLAY_DENSITY", text);
-	}
-	time_zone(zone, sizeof(zone));
-	environment_set(&environment, "TZ", zone);
-	lan_targets(&environment);
-
-	/* internet play's brokers list, from the app bundle, beside config.toml */
-	{
-		NSString *bundled = [NSBundle.mainBundle pathForResource:@"brokers" ofType:@"txt"];
-
-		snprintf(path, sizeof(path), "%s/brokers.txt", data_root);
-		if (bundled)
-		{
-			NSData *data = [NSData dataWithContentsOfFile:bundled];
-
-			[data writeToFile:[NSString stringWithUTF8String:path] atomically:YES];
-		}
-	}
-
-	host_memory_watch_initialize();
-	host_logf(HOST_LOG_INFO, "data %s, saves %s, rendering %dx480 at %d Hz", data_root, save_root,
-		display_width_480, display_refresh);
-	host_start_guest_main(make_boot(&environment));
 	return NULL;
 }
 
@@ -545,6 +616,9 @@ static void *start_thread(void *unused)
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 {
 	NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+	NSString *resource_path = NSBundle.mainBundle.resourcePath;
+	NSString *bundle_path = NSBundle.mainBundle.bundlePath;
+	Dl_info dl_info;
 	pthread_attr_t attributes;
 	pthread_t thread;
 	char path[1200];
@@ -554,6 +628,19 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 	(void)argv;
 	snprintf(data_root, sizeof(data_root), "%s", documents.fileSystemRepresentation);
 	snprintf(save_root, sizeof(save_root), "%s/save", data_root);
+	snprintf(bundle_resource_root, sizeof(bundle_resource_root), "%s",
+		resource_path ? resource_path.fileSystemRepresentation : "");
+	snprintf(bundle_path_root, sizeof(bundle_path_root), "%s",
+		bundle_path ? bundle_path.fileSystemRepresentation : "");
+	if (dladdr((const void *)host_set_bundled_maps, &dl_info) && dl_info.dli_fname && dl_info.dli_fname[0])
+	{
+		char *slash;
+
+		snprintf(bundle_exec_root, sizeof(bundle_exec_root), "%s", dl_info.dli_fname);
+		slash = strrchr(bundle_exec_root, '/');
+		if (slash)
+			*slash = '\0';
+	}
 	mkdir(save_root, 0755);
 	snprintf(path, sizeof(path), "%s/halo-log.txt", data_root);
 	log_file = fopen(path, "w");

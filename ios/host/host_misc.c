@@ -101,12 +101,21 @@ void host_set_bundled_maps(const char *data_dir, const char *maps_dir)
 		bundled_maps_dir[--length] = '\0';
 }
 
+static const char *strip_private_prefix(const char *path)
+{
+	if (path && strncmp(path, "/private/var/", 13) == 0)
+		return path + 8;
+	return path;
+}
+
 static int same_directory_path(const char *a, const char *b)
 {
 	size_t la, lb;
 
 	if (!a || !b)
 		return 0;
+	a = strip_private_prefix(a);
+	b = strip_private_prefix(b);
 	la = strlen(a);
 	lb = strlen(b);
 	while (la > 1 && a[la - 1] == '/')
@@ -118,15 +127,17 @@ static int same_directory_path(const char *a, const char *b)
 
 int host_bundled_maps_path(const char *path, char *out, size_t out_size)
 {
+	const char *root, *p, *rest;
 	size_t root_len;
-	const char *rest;
 
 	if (!bundled_data_root[0] || !bundled_maps_dir[0] || !path)
 		return 0;
-	root_len = strlen(bundled_data_root);
-	if (strncmp(path, bundled_data_root, root_len) != 0 || path[root_len] != '/')
+	root = strip_private_prefix(bundled_data_root);
+	p = strip_private_prefix(path);
+	root_len = strlen(root);
+	if (strncmp(p, root, root_len) != 0 || p[root_len] != '/')
 		return 0;
-	rest = path + root_len;
+	rest = p + root_len;
 	while (*rest == '/')
 		rest++;
 	if (strncasecmp(rest, "maps", 4) != 0 || (rest[4] != '\0' && rest[4] != '/'))
