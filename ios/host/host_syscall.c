@@ -477,7 +477,30 @@ u64 w2c_env_host_syscall(struct w2c_env *env, u64 number, u64 a, u64 b, u64 c, u
 	case LINUX_preadv:
 		return guest_readv((int)a, (uint32_t)b, (int)c, (int64_t)d, 1);
 	case LINUX_openat:
-		return result_of(openat(fd_in(a), GP(b), open_flags_in((int)c), (mode_t)d));
+	{
+		int dirfd = fd_in(a);
+		const char *path = GP(b);
+		int host_flags = open_flags_in((int)c);
+		mode_t mode = (mode_t)d;
+		char alt[1200];
+		int fd;
+
+		if (dirfd == AT_FDCWD && path && (host_flags & O_DIRECTORY) &&
+			host_bundled_maps_path(path, alt, sizeof(alt)))
+		{
+			fd = openat(AT_FDCWD, alt, host_flags, mode);
+			if (fd >= 0)
+				return fd;
+		}
+		fd = openat(dirfd, path, host_flags, mode);
+		if (fd < 0 && (errno == ENOENT || errno == ENOTDIR) && dirfd == AT_FDCWD && path &&
+			(host_flags & O_ACCMODE) == O_RDONLY && !(host_flags & (O_CREAT | O_TRUNC)) &&
+			host_bundled_maps_path(path, alt, sizeof(alt)))
+		{
+			fd = openat(AT_FDCWD, alt, host_flags, mode);
+		}
+		return result_of(fd);
+	}
 	case LINUX_close:
 		directory_forget((int)a);
 		return result_of(close((int)a));
@@ -498,12 +521,23 @@ u64 w2c_env_host_syscall(struct w2c_env *env, u64 number, u64 a, u64 b, u64 c, u
 	{
 		struct stat information;
 		const char *path = GP(b);
+		int dirfd = fd_in(a);
+		int flags = at_flags_in((int)d);
 		int result;
 
 		if (((int)d & LINUX_AT_EMPTY_PATH) && (!path || !*path))
 			result = fstat((int)a, &information);
 		else
-			result = fstatat(fd_in(a), path, &information, at_flags_in((int)d));
+		{
+			char alt[1200];
+
+			result = fstatat(dirfd, path, &information, flags);
+			if (result != 0 && (errno == ENOENT || errno == ENOTDIR) && dirfd == AT_FDCWD && path &&
+				host_bundled_maps_path(path, alt, sizeof(alt)))
+			{
+				result = fstatat(AT_FDCWD, alt, &information, flags);
+			}
+		}
 		if (result != 0)
 			return failed();
 		kstat_out((uint32_t)c, &information);
@@ -548,7 +582,20 @@ u64 w2c_env_host_syscall(struct w2c_env *env, u64 number, u64 a, u64 b, u64 c, u
 	case LINUX_readlinkat:
 		return result_of(readlinkat(fd_in(a), GP(b), GP(c), (size_t)(uint32_t)d));
 	case LINUX_faccessat:
-		return result_of(faccessat(fd_in(a), GP(b), (int)c, 0));
+	{
+		int dirfd = fd_in(a);
+		const char *path = GP(b);
+		int mode = (int)c;
+		char alt[1200];
+		int result = faccessat(dirfd, path, mode, 0);
+
+		if (result != 0 && (errno == ENOENT || errno == ENOTDIR) && dirfd == AT_FDCWD && path &&
+			!(mode & W_OK) && host_bundled_maps_path(path, alt, sizeof(alt)))
+		{
+			result = faccessat(AT_FDCWD, alt, mode, 0);
+		}
+		return result_of(result);
+	}
 	case LINUX_dup:
 		return result_of(dup((int)a));
 	case LINUX_dup3:

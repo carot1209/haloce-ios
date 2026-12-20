@@ -17,11 +17,13 @@ functions the host gives itself rather than port/linux/src/posix_files.c.
 #include <sys/socket.h>
 #include "host.h"
 #include "host_watch_hash.h"
+#include "posix.h"
 
 #include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 /* ---------- errno */
@@ -79,7 +81,115 @@ void host_set_errno_nosys(void)
 	errno = ENOSYS;
 }
 
+/* ---------- bundled maps fallback */
+
+static char bundled_data_root[1024];
+static char bundled_maps_dir[1024];
+
+void host_set_bundled_maps(const char *data_dir, const char *maps_dir)
+{
+	size_t length;
+
+	snprintf(bundled_data_root, sizeof(bundled_data_root), "%s", data_dir ? data_dir : "");
+	length = strlen(bundled_data_root);
+	while (length > 1 && bundled_data_root[length - 1] == '/')
+		bundled_data_root[--length] = '\0';
+
+	snprintf(bundled_maps_dir, sizeof(bundled_maps_dir), "%s", maps_dir ? maps_dir : "");
+	length = strlen(bundled_maps_dir);
+	while (length > 1 && bundled_maps_dir[length - 1] == '/')
+		bundled_maps_dir[--length] = '\0';
+}
+
+static int same_directory_path(const char *a, const char *b)
+{
+	size_t la, lb;
+
+	if (!a || !b)
+		return 0;
+	la = strlen(a);
+	lb = strlen(b);
+	while (la > 1 && a[la - 1] == '/')
+		la--;
+	while (lb > 1 && b[lb - 1] == '/')
+		lb--;
+	return la == lb && memcmp(a, b, la) == 0;
+}
+
+int host_bundled_maps_path(const char *path, char *out, size_t out_size)
+{
+	size_t root_len;
+	const char *rest;
+
+	if (!bundled_data_root[0] || !bundled_maps_dir[0] || !path)
+		return 0;
+	root_len = strlen(bundled_data_root);
+	if (strncmp(path, bundled_data_root, root_len) != 0 || path[root_len] != '/')
+		return 0;
+	rest = path + root_len;
+	while (*rest == '/')
+		rest++;
+	if (strncasecmp(rest, "maps", 4) != 0 || (rest[4] != '\0' && rest[4] != '/'))
+		return 0;
+	rest += 4;
+	while (*rest == '/')
+		rest++;
+	if (*rest)
+		snprintf(out, out_size, "%s/%s", bundled_maps_dir, rest);
+	else
+		snprintf(out, out_size, "%s", bundled_maps_dir);
+	return 1;
+}
+
 /* ---------- posix.h, the host's own */
+
+int host_posix_stat(const char *path, struct posix_file_information *information)
+{
+	char alt[1200];
+
+	if (posix_stat(path, information) == 0)
+		return 0;
+	if (host_bundled_maps_path(path, alt, sizeof(alt)))
+		return posix_stat(alt, information);
+	return -1;
+}
+
+void *host_posix_directory_open(const char *path)
+{
+	char alt[1200];
+
+	if (host_bundled_maps_path(path, alt, sizeof(alt)))
+	{
+		void *directory = posix_directory_open(alt);
+
+		if (directory)
+			return directory;
+	}
+	return posix_directory_open(path);
+}
+
+int host_posix_find_entry_case_insensitive(const char *directory, const char *name,
+	char *result, posix_ulong result_size)
+{
+	char alt[1200];
+
+	if (posix_find_entry_case_insensitive(directory, name, result, result_size))
+		return 1;
+	if (!bundled_maps_dir[0] || !name || !result)
+		return 0;
+	if (same_directory_path(directory, bundled_data_root) && strcasecmp(name, "maps") == 0)
+	{
+		if (result_size >= 5)
+		{
+			strcpy(result, "maps");
+			return 1;
+		}
+		return 0;
+	}
+	if (host_bundled_maps_path(directory, alt, sizeof(alt)))
+		return posix_find_entry_case_insensitive(alt, name, result, result_size);
+	return 0;
+}
 
 void host_posix_random_bytes(void *buffer, unsigned int size)
 {

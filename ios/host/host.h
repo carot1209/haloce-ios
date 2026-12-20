@@ -116,6 +116,11 @@ void host_wait_foreground(void);
 mask, network byte order; 0 without one */
 int host_local_network(uint32_t *address, uint32_t *mask);
 
+/* ---------- bundled maps (host_misc.c): read-only maps/ inside HaloCE.app
+when Documents has no maps/ of its own (Documents overrides if present) */
+void host_set_bundled_maps(const char *data_dir, const char *maps_dir);
+int host_bundled_maps_path(const char *path, char *out, size_t out_size);
+
 /* ---------- the on-screen controls (host_touch.m) */
 /* puts the overlay over the SDL window's view (main thread) */
 void host_touch_install(void *sdl_window);

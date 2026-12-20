@@ -70,9 +70,9 @@ GL_MISSING = {
 # posix.h functions the host implements (port/linux/src/posix_files.c), and
 # the few ios/host/host_misc.c gives
 POSIX_NATIVE = {
-    "stat", "fstat", "set_file_times", "seek", "truncate", "disk_space",
-    "set_read_only", "make_directory", "directory_open", "directory_next",
-    "directory_close", "find_entry_case_insensitive",
+    "fstat", "set_file_times", "seek", "truncate", "disk_space",
+    "set_read_only", "make_directory", "directory_next",
+    "directory_close",
     # (sockets: ios/host/host_net.c)
     "socket", "socket_last_error", "socket_close", "socket_bind", "socket_connect", "socket_listen",
     "socket_accept", "socket_send", "socket_sendto", "socket_recv", "socket_recvfrom", "socket_shutdown",
@@ -80,6 +80,7 @@ POSIX_NATIVE = {
     "socket_getsockopt", "socket_getsockname", "socket_getpeername", "socket_select",
 }
 POSIX_HOST = {
+    "stat", "directory_open", "find_entry_case_insensitive",
     "random_bytes", "process_id", "command_line_argument",
     "local_ipv4_address", "resolve_ipv4", "register_url_scheme",
 }

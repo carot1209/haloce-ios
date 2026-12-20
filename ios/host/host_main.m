@@ -464,20 +464,39 @@ static void *start_thread(void *unused)
 	(void)unused;
 	if (!directory_has_maps(data_root))
 	{
-		char image[1200], error[512];
+		char image[1200], error[512], bundled_maps[1200];
+		NSString *resource_path = NSBundle.mainBundle.resourcePath;
+		const char *bundle_root = resource_path ? resource_path.fileSystemRepresentation : NULL;
 
-		if (!find_disc_image(data_root, image, sizeof(image)))
+		if (find_disc_image(data_root, image, sizeof(image)))
+		{
+			host_logf(HOST_LOG_INFO, "copying maps/ out of %s", image);
+			extraction_progress(NULL, 0, 1);
+			if (!host_xiso_extract_maps(image, data_root, extraction_progress, NULL, error, sizeof(error)))
+				host_fatal("%s", error);
+			host_logf(HOST_LOG_INFO, "maps copied; the disc image can be deleted now");
+		}
+		else if (bundle_root && directory_has_maps(bundle_root))
+		{
+			snprintf(bundled_maps, sizeof(bundled_maps), "%s/maps", bundle_root);
+			host_set_bundled_maps(data_root, bundled_maps);
+			host_logf(HOST_LOG_INFO, "using bundled maps from %s", bundled_maps);
+		}
+		else if (bundle_root && find_disc_image(bundle_root, image, sizeof(image)))
+		{
+			host_logf(HOST_LOG_INFO, "copying maps/ out of bundled %s", image);
+			extraction_progress(NULL, 0, 1);
+			if (!host_xiso_extract_maps(image, data_root, extraction_progress, NULL, error, sizeof(error)))
+				host_fatal("%s", error);
+			host_logf(HOST_LOG_INFO, "maps copied from bundled disc image");
+		}
+		else
 		{
 			host_fatal("Chưa có dữ liệu game.\n\nHãy chép file đĩa Xbox (.iso) của Halo: Combat Evolved vào thư mục "
 				"của app (app Tệp > Trên iPhone > Halo CE), rồi mở lại app.\n\n"
 				"Copy your own Xbox disc image (.iso) of Halo: Combat Evolved into the app's folder "
 				"(Files > On My iPhone > Halo CE) and open the app again.");
 		}
-		host_logf(HOST_LOG_INFO, "copying maps/ out of %s", image);
-		extraction_progress(NULL, 0, 1);
-		if (!host_xiso_extract_maps(image, data_root, extraction_progress, NULL, error, sizeof(error)))
-			host_fatal("%s", error);
-		host_logf(HOST_LOG_INFO, "maps copied; the disc image can be deleted now");
 	}
 	if (status_window)
 		status_hide();
